@@ -1,0 +1,65 @@
+// ... (Keep all your constants, PAGE_B64, and CHAINS at the top exactly as they are)
+
+export const config = {
+  runtime: 'edge',
+};
+
+export default async function handler(request) {
+  const env = process.env; // Vercel uses process.env for secrets
+  const cors = {
+    "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN || "*",
+    "Access-Control-Allow-Methods": "GET, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type",
+  };
+
+  if (request.method === "OPTIONS") return new Response(null, { status: 204, headers: cors });
+
+  const url = new URL(request.url);
+
+  // Any non-API request gets the dashboard website itself.
+  if (!url.pathname.startsWith("/api/")) {
+    const bytes = Uint8Array.from(atob(PAGE_B64), (c) => c.charCodeAt(0));
+    return new Response(new TextDecoder().decode(bytes), {
+      headers: { "content-type": "text/html; charset=utf-8", "cache-control": "public, max-age=60" },
+    });
+  }
+
+  const walletMatch = url.pathname.match(/^\/api\/wallet\/(0x[a-fA-F0-9]{40})$/);
+  const volumeMatch = url.pathname.match(/^\/api\/volume\/(0x[a-fA-F0-9]{40})$/);
+  
+  if (!walletMatch && !volumeMatch) {
+    return json({ error: "Use /api/wallet/0x… or /api/volume/0x… with a valid address." }, 400, cors);
+  }
+  
+  if (!env.ALCHEMY_KEY) {
+    return json({ error: "Server missing ALCHEMY_KEY secret." }, 500, cors);
+  }
+
+  try {
+    let data, ttl;
+    if (walletMatch) {
+      data = await loadWallet(walletMatch[1], env.ALCHEMY_KEY);
+      ttl = TTL_SECONDS;
+    } else {
+      data = await loadVolume(volumeMatch[1], env.ALCHEMY_KEY);
+      ttl = VOLUME_TTL_SECONDS;
+    }
+    
+    // Vercel Edge caching uses standard headers instead of Cloudflare's Cache API
+    return json({ ...data, cached: false }, 200, {
+      ...cors,
+      "Cache-Control": `public, s-maxage=${ttl}, stale-while-revalidate=30`,
+    });
+  } catch (e) {
+    return json({ error: "Couldn't reach the chain data provider. Try again." }, 502, cors);
+  }
+}
+
+function json(obj, status, headers) {
+  return new Response(JSON.stringify(obj), {
+    status,
+    headers: { "Content-Type": "application/json", ...headers },
+  });
+}
+
+// ... (Keep all the Alchemy API functions: rpcOn, loadWallet, etc. exactly as they are below this)
